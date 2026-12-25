@@ -146,7 +146,11 @@ class _CloudRoleGateState extends State<CloudRoleGate> {
     }
   }
 
-  Future<void> _signIn(String username, String password) async {
+  Future<void> _signIn(
+    String username,
+    String password,
+    bool remember,
+  ) async {
     setState(() {
       _loading = true;
       _error = null;
@@ -156,6 +160,7 @@ class _CloudRoleGateState extends State<CloudRoleGate> {
         role: widget.role,
         username: username,
         password: password,
+        remember: remember,
       );
       if (mounted) _setSession(session);
     } on Exception catch (error) {
@@ -265,7 +270,11 @@ class _CloudLoginPage extends StatefulWidget {
 
   final String role;
   final String? error;
-  final Future<void> Function(String username, String password) onLogin;
+  final Future<void> Function(
+    String username,
+    String password,
+    bool remember,
+  ) onLogin;
 
   @override
   State<_CloudLoginPage> createState() => _CloudLoginPageState();
@@ -276,6 +285,7 @@ class _CloudLoginPageState extends State<_CloudLoginPage> {
   final _username = TextEditingController();
   final _password = TextEditingController();
   bool _submitting = false;
+  bool _remember = false;
 
   @override
   void dispose() {
@@ -293,7 +303,11 @@ class _CloudLoginPageState extends State<_CloudLoginPage> {
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _submitting = true);
-    await widget.onLogin(_username.text, _password.text);
+    await widget.onLogin(
+      _username.text,
+      _password.text,
+      widget.role == 'superadmin' ? false : _remember,
+    );
     if (mounted) setState(() => _submitting = false);
   }
 
@@ -338,6 +352,23 @@ class _CloudLoginPageState extends State<_CloudLoginPage> {
                           : null,
                       onFieldSubmitted: (_) => _submit(),
                     ),
+                    if (widget.role != 'superadmin') ...[
+                      const SizedBox(height: 4),
+                      CheckboxListTile(
+                        value: _remember,
+                        onChanged: _submitting
+                            ? null
+                            : (value) => setState(
+                                  () => _remember = value ?? false,
+                                ),
+                        controlAffinity: ListTileControlAffinity.leading,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('تذكرني'),
+                        subtitle: const Text(
+                          'الاحتفاظ بتسجيل الدخول حتى تسجيل الخروج أو تعطيل المؤسسة',
+                        ),
+                      ),
+                    ],
                     if (widget.role == 'employee') ...[
                       const SizedBox(height: 12),
                       const Text(
@@ -1520,7 +1551,11 @@ class EmployeeRecord {
       };
 }
 
-Widget _homeAppBarTitle(String? userName, {String appTitle = 'salary'}) {
+Widget _homeAppBarTitle(
+  String? userName, {
+  String appTitle = 'salary',
+  bool showBrand = true,
+}) {
   final greeting =
       userName == null || userName.isEmpty ? 'مرحبًا' : 'مرحبًا، $userName';
   return Row(
@@ -1548,22 +1583,23 @@ Widget _homeAppBarTitle(String? userName, {String appTitle = 'salary'}) {
           ),
         ),
       ),
-      const Expanded(
-        child: Align(
-          alignment: AlignmentDirectional.centerEnd,
-          child: Text(
-            'Made by Moro',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: Colors.grey,
-              fontSize: 10,
-              fontStyle: FontStyle.italic,
-              fontWeight: FontWeight.w600,
+      if (showBrand)
+        const Expanded(
+          child: Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: Text(
+              'Made by Moro',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Colors.grey,
+                fontSize: 10,
+                fontStyle: FontStyle.italic,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ),
-      ),
     ],
   );
 }
@@ -1615,6 +1651,14 @@ class EmployeeStore {
           first.name.toLowerCase().compareTo(second.name.toLowerCase()),
     );
     return employees;
+  }
+
+  Future<Map<String, bool>> loadEmployeePresence() async {
+    final cloud = cloudSession;
+    if (cloud == null || cloud.role != 'manager') {
+      throw StateError('Employee presence is available to managers only');
+    }
+    return CloudDataStore(cloud).loadEmployeePresence();
   }
 
   Future<EmployeeRecord> createEmployee(String name) async {
@@ -2455,15 +2499,84 @@ class _AttendanceModeDialogState extends State<_AttendanceModeDialog> {
       );
 }
 
-class _EmployeesPageState extends State<EmployeesPage> {
+class _EmployeesPageState extends State<EmployeesPage>
+    with WidgetsBindingObserver {
   late final EmployeeStore _employeeStore;
   late Future<List<EmployeeRecord>> _employeesFuture;
+  final Map<String, bool> _employeePresence = {};
+  Timer? _presenceRefreshTimer;
+  Object? _presenceError;
+  bool _refreshingPresence = false;
 
   @override
   void initState() {
     super.initState();
     _employeeStore = widget.store ?? EmployeeStore();
     _employeesFuture = _employeeStore.loadEmployees();
+    if (_isCloudManager) {
+      WidgetsBinding.instance.addObserver(this);
+      unawaited(_refreshPresence());
+      _presenceRefreshTimer = Timer.periodic(
+        const Duration(seconds: 15),
+        (_) => unawaited(_refreshPresence()),
+      );
+    }
+  }
+
+  bool get _isCloudManager => _employeeStore.cloudSession?.role == 'manager';
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _isCloudManager) {
+      unawaited(_refreshPresence());
+    }
+  }
+
+  Future<void> _refreshPresence() async {
+    if (!_isCloudManager || _refreshingPresence) return;
+    _refreshingPresence = true;
+    try {
+      final presence = await _employeeStore.loadEmployeePresence();
+      if (mounted) {
+        setState(() {
+          _employeePresence
+            ..clear()
+            ..addAll(presence);
+          _presenceError = null;
+        });
+      }
+    } on Exception catch (error) {
+      if (mounted) setState(() => _presenceError = error);
+    } finally {
+      _refreshingPresence = false;
+    }
+  }
+
+  Widget _employeePresenceIndicator(String employeeId) {
+    final isPresent = _employeePresence[employeeId];
+    final tooltip = _presenceError != null
+        ? 'تعذر تحديث حالة الحضور'
+        : switch (isPresent) {
+            true => 'حاضر الآن',
+            false => 'غير حاضر',
+            null => 'جارٍ تحميل حالة الحضور',
+          };
+    final color = switch (isPresent) {
+      true => Colors.green,
+      false => Colors.red,
+      null => Colors.grey,
+    };
+    return Tooltip(
+      message: tooltip,
+      child: Icon(Icons.lightbulb, color: color, size: 20),
+    );
+  }
+
+  @override
+  void dispose() {
+    _presenceRefreshTimer?.cancel();
+    if (_isCloudManager) WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   Future<void> _addEmployee() async {
@@ -2617,8 +2730,18 @@ class _EmployeesPageState extends State<EmployeesPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: _homeAppBarTitle(widget.userName, appTitle: widget.appTitle),
+        title: _homeAppBarTitle(
+          widget.userName,
+          appTitle: widget.appTitle,
+          showBrand: widget.appTitle != 'تطبيق المدير',
+        ),
         actions: [
+          if (_isCloudManager)
+            IconButton(
+              tooltip: 'تحديث حالات الموظفين',
+              onPressed: _refreshPresence,
+              icon: const Icon(Icons.refresh),
+            ),
           if (widget.onLogout != null)
             IconButton(
               tooltip: 'تسجيل الخروج',
@@ -2716,7 +2839,16 @@ class _EmployeesPageState extends State<EmployeesPage> {
                   ),
                   title: Text(employee.name),
                   subtitle: const Text('فتح سجل الرواتب'),
-                  trailing: const Icon(Icons.chevron_left),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_isCloudManager) ...[
+                        _employeePresenceIndicator(employee.id),
+                        const SizedBox(width: 8),
+                      ],
+                      const Icon(Icons.chevron_left),
+                    ],
+                  ),
                   onTap: () => _openEmployee(employee),
                 ),
               );
@@ -3275,6 +3407,7 @@ class _MonthsPageState extends State<MonthsPage> {
                 title: _homeAppBarTitle(
                   widget.userName,
                   appTitle: widget.appTitle,
+                  showBrand: widget.appTitle != 'تطبيق المدير',
                 ),
               ),
               body: Center(
@@ -3321,7 +3454,11 @@ class _MonthsPageState extends State<MonthsPage> {
   Widget _buildMonthsPage(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: _homeAppBarTitle(widget.userName, appTitle: widget.appTitle),
+        title: _homeAppBarTitle(
+          widget.userName,
+          appTitle: widget.appTitle,
+          showBrand: widget.appTitle != 'تطبيق المدير',
+        ),
         actions: [
           if (widget.onLogout != null)
             IconButton(

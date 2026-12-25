@@ -16,6 +16,7 @@ String get _supabaseClientKey => _supabasePublishableKey.isNotEmpty
 class CloudBackend {
   static const _storage = FlutterSecureStorage();
   static const _sessionKey = 'salary.cloud.session';
+  static const _rememberKey = 'salary.cloud.remember';
   static const _deviceKey = 'salary.cloud.device';
 
   static bool get isConfigured =>
@@ -63,6 +64,7 @@ class CloudBackend {
     required String role,
     required String username,
     required String password,
+    bool remember = false,
   }) async {
     final response = await client.rpc(
       role == 'superadmin' ? 'superadmin_login' : 'company_login',
@@ -71,6 +73,7 @@ class CloudBackend {
         'p_password': password,
         'p_role': role,
         'p_device_id': await _deviceId(),
+        if (role != 'superadmin') 'p_remember': remember,
       },
     );
     final result = Map<String, dynamic>.from(response as Map);
@@ -87,6 +90,10 @@ class CloudBackend {
         await _storage.write(
           key: _sessionKey,
           value: jsonEncode(session.toJson()),
+        );
+        await _storage.write(
+          key: _rememberKey,
+          value: role == 'superadmin' ? 'false' : remember.toString(),
         );
         return session;
       default:
@@ -113,7 +120,10 @@ class CloudBackend {
     await clearSession();
   }
 
-  static Future<void> clearSession() => _storage.delete(key: _sessionKey);
+  static Future<void> clearSession() async {
+    await _storage.delete(key: _sessionKey);
+    await _storage.delete(key: _rememberKey);
+  }
 }
 
 class CloudAppSession {
@@ -171,6 +181,18 @@ class CloudDataStore {
     return (response as List)
         .map((row) => Map<String, dynamic>.from(row as Map))
         .toList();
+  }
+
+  Future<Map<String, bool>> loadEmployeePresence() async {
+    final response = await CloudBackend.client.rpc(
+      'company_list_employee_presence',
+      params: {'p_session_token': session.token},
+    );
+    return (response as List).fold<Map<String, bool>>({}, (presence, row) {
+      final record = Map<String, dynamic>.from(row as Map);
+      presence[record['employee_id'] as String] = record['is_present'] as bool;
+      return presence;
+    });
   }
 
   Future<bool> employeeHasPassword(String employeeId) async {

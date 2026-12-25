@@ -83,6 +83,26 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('manager month header gives the company name full space', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MonthsPage(
+          store: _EmptyMonthStore(),
+          userName: 'Test Company',
+          appTitle: 'تطبيق المدير',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('مرحبًا، Test Company'), findsOneWidget);
+    expect(find.text('تطبيق المدير'), findsOneWidget);
+    expect(find.text('Made by Moro'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('superadmin month view is read-only and shows salary details', (
     tester,
   ) async {

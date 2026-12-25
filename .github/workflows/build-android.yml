@@ -1,0 +1,41 @@
+name: Build Android manager app
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - run: flutter pub get
+
+      - name: Build manager APK
+        run: |
+          flutter build apk --release \
+            --dart-define=APP_ROLE=manager \
+            --dart-define=SUPABASE_URL='${{ secrets.SUPABASE_URL }}' \
+            --dart-define=SUPABASE_PUBLISHABLE_KEY='${{ secrets.SUPABASE_PUBLISHABLE_KEY }}'
+
+      - name: Upload manager APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: manager-app-android
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error

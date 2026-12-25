@@ -9,9 +9,13 @@ class _FakeEmployeeStore extends EmployeeStore {
   _FakeEmployeeStore({super.cloudSession});
 
   final _employees = <EmployeeRecord>[];
+  final _presence = <String, bool>{};
 
   @override
   Future<List<EmployeeRecord>> loadEmployees() async => List.of(_employees);
+
+  @override
+  Future<Map<String, bool>> loadEmployeePresence() async => Map.of(_presence);
 
   @override
   Future<EmployeeRecord> createEmployee(String name) async {
@@ -48,16 +52,64 @@ void main() {
     expect(await store.loadEmployees(), hasLength(1));
 
     await tester.pumpWidget(
-      MaterialApp(home: EmployeesPage(store: store)),
+      MaterialApp(
+        home: EmployeesPage(
+          store: store,
+          userName: 'Test Company',
+          appTitle: 'تطبيق المدير',
+        ),
+      ),
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('مرحبًا، Test Company'), findsOneWidget);
+    expect(find.text('Made by Moro'), findsNothing);
     expect(find.text('نظام الحضور'), findsOneWidget);
     expect(find.text('إضافة موظف'), findsOneWidget);
     expect(find.byTooltip('حذف موظف'), findsOneWidget);
     expect(find.byTooltip('الإنفو'), findsOneWidget);
     expect(find.text('Visible Employee'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('manager employee folders show and refresh attendance lamps', (
+    tester,
+  ) async {
+    final store = _FakeEmployeeStore(
+      cloudSession: const CloudAppSession(
+        token: 'test-token',
+        role: 'manager',
+        companyId: 'test-company',
+        companyName: 'Test Company',
+        username: 'manager',
+      ),
+    );
+    await store.createEmployee('Checked In');
+    await store.createEmployee('Checked Out');
+    store._presence.addAll({'0': true, '1': false});
+
+    await tester.pumpWidget(
+      MaterialApp(home: EmployeesPage(store: store)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('حاضر الآن'), findsOneWidget);
+    expect(find.byTooltip('غير حاضر'), findsOneWidget);
+    expect(
+      tester.widget<Icon>(find.byIcon(Icons.lightbulb).first).color,
+      Colors.green,
+    );
+    expect(
+      tester.widget<Icon>(find.byIcon(Icons.lightbulb).last).color,
+      Colors.red,
+    );
+
+    store._presence['0'] = false;
+    await tester.tap(find.byTooltip('تحديث حالات الموظفين'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('حاضر الآن'), findsNothing);
+    expect(find.byTooltip('غير حاضر'), findsNWidgets(2));
   });
 
   testWidgets('employee password controls remain visible with employee list', (
